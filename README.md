@@ -7,14 +7,16 @@
 豆备（Doubak）的对外数据导出适配器。负责将 [解析器（doubak-data-parser）](https://github.com/Doubak/doubak-data-parser) 产出的标准 **canonical** 数据转换为面向 **NeoDB、Letterboxd 与 Goodreads** 的导入文件。
 
 ```sh
-node bin/export.js <canonical 目录> [输出目录] [--account=<uid>] [--all-accounts] [--target=…] [--sample=N] [--no-shelf-history]
+node bin/export.js <canonical 目录> [输出目录] [--account=<uid>] [--all-accounts] [--target=…] [--sample=N] [--no-shelf-history] [--preserve-existing]
 #              [--visibility=0|1|2] [--notes-visibility=0|1|2] [--unknown-visibility=0|1|2]
 node tools/check-export.mjs <canonical 目录> <导出目录>       # 上传前离线自查
 node tools/check-roundtrip.mjs <导出目录> <NeoDB 导出的 zip>  # 导入后与服务端导出数据的比对核验
-npm test                                                     # 运行测试套件（使用 Node 内置 test runner，零外部依赖，214+ 个测试）
+npm test                                                     # 运行测试套件（使用 Node 内置 test runner，零外部依赖）
 ```
 
 `--target` 参数可选 `neodb`（推荐的 NDJSON 格式）、`neodb_csv`（旧版 CSV 格式）、`letterboxd` 与 `goodreads`；若未显式指定，默认同时产出 `neodb`、`letterboxd` 与 `goodreads`（`neodb_csv` 需显式指定）。
+
+`--preserve-existing`（默认关闭）用于「保留 NeoDB 已有旧修改」的保守增量导入：开启后，仅对跨次抓取确实观测到变更的字段写入 `updated`（首次观测的历史记录不写 `updated`），并省略顶层 `Tag` 记录（改由 `TagMember` 触发 NeoDB 的 `get_or_create`），避免覆写用户在 NeoDB 手动改过的旧条目、豆坟精确到秒的时间戳，或已置顶/私密的同名标签。挂在 NeoDB 不支持条目类型（如豆瓣 App）上的长评会自动降级为独立 `Article` 保留正文，图书条目同时在 `catalog.ndjson` 写入顶层 `isbn` 供 NeoDB 兜底匹配。
 
 可见性采用**三级层级控制，每一级的 `0` 均表示「继承上一级」，遵循「仅收紧、不放松」的继承安全原则**：
 
