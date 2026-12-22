@@ -2,7 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadCanonical, fieldsOf } from '../src/canonical.js';
-import { buildNeodbNdjson, UNKNOWN_VISIBILITY_DEFAULT, NOTES_VISIBILITY_DEFAULT } from '../src/targets/neodb-ndjson.js';
+import {
+  buildNeodbNdjson, UNKNOWN_VISIBILITY_DEFAULT, NOTES_VISIBILITY_DEFAULT, PRESERVE_EXISTING_DEFAULT,
+} from '../src/targets/neodb-ndjson.js';
 import { buildNeodb } from '../src/targets/neodb.js';
 import { sample } from '../src/sample.js';
 import { FIXTURE, fileNamed, parseCsvObjects } from './helpers.js';
@@ -1335,4 +1337,145 @@ test('**私密 ＋「读不出来的也公开」：读不出来的仍然是私�
     visOf(buildNeodbNdjson(d, { visibility: 2, unknownVisibility: 0 }), '测试一下带图的日记'),
     2,
   );
+});
+
+// ── NeoDB 不支持的条目 URL（如豆瓣 App）与 ISBN 兜底 ─────────────────────────
+
+test('挂在 NeoDB 不支持条目（如豆瓣 App）上的长评降级为独立 Article，不写进 catalog', () => {
+  // 真实反馈里 `https://www.douban.com/app/34872396/` 导致 NeoDB 稳定 1 failed：
+  // 此前 longform 只要有 subject_url 就直接 ref() 进 catalog + Review，未过 RESOLVABLE。
+  const d = tiny({
+    subjects: [MOVIE],
+    marks: [markOn({ status: 'done' })],
+    longform: [
+      {
+        kind: 'review',
+        fields: {
+          title: '一篇豆瓣 App 评论',
+          body: '正文内容必须留下来',
+          subject_url: 'https://www.douban.com/app/34872396/',
+          published_at: { iso: '2024-06-01T12:00:00+08:00' },
+        },
+      },
+      {
+        kind: 'note',
+        fields: {
+          title: '私密 App 笔记',
+          body: '私密内容',
+          visibility: 'private',
+          restricted_by: 'author',
+          subject_url: 'https://www.douban.com/app/34872396/',
+          published_at: { iso: '2024-06-02T12:00:00+08:00' },
+        },
+      },
+    ],
+  });
+  const built = buildNeodbNdjson(d);
+  assert.equal(built.report.reviews, 0);
+  assert.equal(built.report.notes, 0);
+  assert.equal(built.report.articles, 2);
+  assert.equal(built.report.unresolvableLongform, 2);
+  assert.ok(!catalogIds(built).has('https://www.douban.com/app/34872396/'), '不支持的 URL 不得进入 catalog');
+
+  const arts = of(journal(built), 'Article');
+  assert.equal(arts.length, 2);
+  const revArt = arts.find((a) => a.content.name === '一篇豆瓣 App 评论');
+  assert.equal(revArt.content.source.content, '正文内容必须留下来');
+  assert.ok(!('visibility' in revArt), '原评论公开性保持不变');
+  const noteArt = arts.find((a) => a.content.name === '私密 App 笔记');
+  assert.equal(noteArt.visibility, 2, '作者私密笔记降级为 Article 后仍保持仅提及者可见');
+});
+
+test('长文指向 www.douban.com/subject/<id>/ 且档案里唯一命中游戏时，改写成 /game/ 保留为 Review', () => {
+  const game = { medium: 'game', id: '35013660', url: 'https://www.douban.com/game/35013660/', fields: { title: '某游戏' } };
+  const d = tiny({
+    subjects: [game],
+    marks: [{ medium: 'game', subject: { id: '35013660', url: game.url }, fields: { status: 'done' } }],
+    longform: [{
+      kind: 'review',
+      fields: {
+        title: '游戏评测',
+        body: '好玩',
+        subject_url: 'https://www.douban.com/subject/35013660/',
+        published_at: { iso: '2024-06-01T00:00:00+08:00' },
+      },
+    }],
+  });
+  const built = buildNeodbNdjson(d);
+  assert.equal(built.report.reviews, 1);
+  assert.equal(built.report.unresolvableLongform, 0);
+  assert.equal(of(journal(built), 'Review')[0].content.withRegardTo, game.url);
+});
+
+test('catalog.ndjson 为带 ISBN 的图书写入顶层 isbn 供 NeoDB 兜底匹配', () => {
+  const book = {
+    medium: 'book',
+    id: '9999',
+    url: 'https://book.douban.com/subject/9999/',
+    fields: { title: '测试书', info: { ISBN: ['978-7-111-12345-6'] } },
+  };
+  const d = tiny({
+    subjects: [book, MOVIE],
+    marks: [
+      { medium: 'book', subject: { id: '9999', url: book.url }, fields: { status: 'done' } },
+      markOn({ status: 'done' }),
+    ],
+  });
+  const built = buildNeodbNdjson(d);
+  const entries = fileNamed(built.files, 'catalog.ndjson').text
+    .split('\n').filter(Boolean).slice(1).map((l) => JSON.parse(l));
+  const bookEntry = entries.find((e) => e.id === book.url);
+  const movieEntry = entries.find((e) => e.id === MOVIE.url);
+  assert.equal(bookEntry.isbn, '9787111123456');
+  assert.ok(!('isbn' in movieEntry), '没有 ISBN 不写 isbn 键');
+});
+
+// ── preserveExisting：保留 NeoDB 已有旧修改 ──────────────────────────────────
+
+test('preserveExisting 默认为 false，非布尔值报错', () => {
+  assert.equal(PRESERVE_EXISTING_DEFAULT, false);
+  assert.equal(buildNeodbNdjson(data).report.preserveExisting, false);
+  assert.throws(() => buildNeodbNdjson(data, { preserveExisting: 'yes' }), /preserveExisting/);
+});
+
+test('preserveExisting=true：首次观测或未变字段不写 updated，真正观测到变更的字段照常写 updated', () => {
+  const base = { medium: 'movie', subject: { id: '1', url: MOVIE.url } };
+  const marked = { iso: '2024-01-01T00:00:00+08:00' };
+  const d = tiny({ subjects: [MOVIE] });
+  d.marks = [
+    revised(
+      base,
+      [
+        { status: 'done', marked_at: marked, rating: 4, comment: '初版', tags: ['科幻'] },
+        { status: 'done', marked_at: marked, rating: 4, comment: '二版改短评', tags: ['科幻'] },
+      ],
+      [T1, T2],
+    ),
+  ];
+  d.longform = [
+    revised(
+      { kind: 'note' },
+      [{ title: '未改日记', body: '正文', visibility: 'public', subject_url: null, published_at: marked }],
+      [T1],
+    ),
+  ];
+  d.doulists = [
+    revised({}, [{ title: '未改豆列', visibility: 'public', items: [] }, { title: '未改豆列', visibility: 'public', items: [] }], [T1, T2]),
+  ];
+
+  const built = buildNeodbNdjson(d, { preserveExisting: true, shelfHistory: false });
+  assert.equal(built.report.preserveExisting, true);
+  const recs = journal(built);
+
+  // 短评确实在 T1→T2 变了，必须保留 updated=T2[0] 以重放编辑
+  assert.equal(of(recs, 'Comment')[0].content.updated, T2[0]);
+  // 评分、标记状态、未改日记、未改豆列都没变过，不写虚假的首次观测 updated
+  assert.ok(!('updated' in of(recs, 'Rating')[0].content), '未变评分不写 updated');
+  assert.ok(!('updated' in of(recs, 'ShelfMember')[0].content), '未变标记不写 updated');
+  assert.ok(!('updated' in of(recs, 'Article')[0].content), '单次观测日记不写 updated');
+  assert.ok(!('updated' in of(recs, 'Collection')[0].content), '全程未变豆列不写 updated');
+  // 省略顶层 Tag（防 NeoDB import_tag 重置 pinned/visibility），保留 TagMember
+  assert.equal(of(recs, 'Tag').length, 0, 'preserveExisting 不输出顶层 Tag 记录');
+  assert.equal(of(recs, 'TagMember').length, 1, 'TagMember 照常输出，触发 NeoDB get_or_create');
+  assert.equal(built.report.tags, 1, '报告仍统计不同标签名数量');
 });

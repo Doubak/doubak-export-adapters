@@ -148,3 +148,17 @@ test('说明里那句「写成几」要跟 --unknown-visibility 一致，不能�
   assert.ok(!with_(0).includes('用 `--unknown-visibility=0` 重新导出'));
   assert.match(with_(2), /`--unknown-visibility=0` 重新导出/);
 });
+
+test('preserveExisting 与不支持条目的长文降级在说明中有对应交代', () => {
+  const plainText = instructions(full);
+  assert.ok(!plainText.includes('--preserve-existing'));
+  assert.ok(!plainText.includes('不支持的条目类型'));
+
+  const extraText = instructions({
+    ...full,
+    neodb: { ...full.neodb, preserveExisting: true, unresolvableLongform: 2 },
+  });
+  assert.match(extraText, /保留 NeoDB 已有旧修改/);
+  assert.match(extraText, /--preserve-existing/);
+  assert.match(extraText, /2 篇长文挂在 NeoDB 不支持的条目类型上/);
+});

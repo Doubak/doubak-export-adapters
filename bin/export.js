@@ -78,6 +78,7 @@ if (!inDir) {
   console.error('             neodb 出 NDJSON；neodb_csv 是旧的那套 CSV，要显式要');
   console.error('  --sample=N 只切 N 条标记出来先试（按分类和状态轮着取，见 docs/manual-testing.md）');
   console.error('  --no-shelf-history  不要从广播还原状态历史（默认是要的）');
+  console.error('  --preserve-existing 保留 NeoDB 已有旧修改（首次观测不写 updated、不重置已有标签）');
   console.error('  --visibility=0|1|2  NDJSON 记录的可见性：0 公开(默认) / 1 仅关注者 / 2 仅提及者');
   console.error('  --notes-visibility=0|1|2    日记这一档：0 跟 --visibility 走(默认，即公开)');
   console.error('             / 1 仅关注者 / 2 仅提及者。**只管日记，影评书评不在内**');
@@ -90,7 +91,7 @@ if (!inDir) {
 // 拼错的开关必须报错，不能静默忽略。`--no-shelf-history` 是**负向**的：
 // 打成 `--no-shelf-histroy` 的话，静默忽略等于拿到跟本意相反的结果。
 {
-  const KNOWN = ['--no-shelf-history', '--shelf-history', '--all-accounts'];
+  const KNOWN = ['--no-shelf-history', '--shelf-history', '--preserve-existing', '--all-accounts'];
   const KNOWN_PREFIX = ['--sample=', '--visibility=', '--notes-visibility=',
     '--unknown-visibility=', '--target='];
   const bad = rawFlags.filter((f) => !KNOWN.includes(f)
@@ -117,6 +118,7 @@ const sampleSize = (() => {
 // NeoDB 上多几行日期不对的历史，不动标记、不发时间线、也不联邦。
 // **不对称**，所以默认站在「带走」那一边。`--shelf-history` 留着当兼容写法。
 const shelfHistory = !rawFlags.includes('--no-shelf-history');
+const preserveExisting = rawFlags.includes('--preserve-existing') ? true : undefined;
 
 const visibility = (() => {
   const f = rawFlags.find((a) => a.startsWith('--visibility='));
@@ -194,7 +196,9 @@ async function exportOne(whole, targetOutDir) {
   };
 
   if (wanted.includes('neodb')) {
-    const { files, sidecars, report } = buildNeodbNdjson(data, { shelfHistory, visibility, notesVisibility, unknownVisibility });
+    const { files, sidecars, report } = buildNeodbNdjson(data, {
+      shelfHistory, visibility, notesVisibility, unknownVisibility, preserveExisting,
+    });
     summary.neodb = report;
     summary.shelfHistory = shelfHistory;
     const dir = join(targetOutDir, 'neodb');
@@ -223,6 +227,12 @@ async function exportOne(whole, targetOutDir) {
     } else if (data.broadcasts.length) {
       say(`  ⚠ 状态历史**被 --no-shelf-history 关掉了**，${n(data.broadcasts.length)} 条广播里那条`
         + '带日期的时间线不会带走。豆瓣自己已经不显示它了。');
+    }
+    if (report.preserveExisting) {
+      say('  · 已开启 --preserve-existing：首次观测记录不写 updated，省略顶层 Tag 以保留 NeoDB 已有修改与标签设置');
+    }
+    if (report.unresolvableLongform) {
+      say(`  · ${n(report.unresolvableLongform)} 篇长文挂在 NeoDB 不支持的条目类型上（如豆瓣 App），已改为独立 Article 保留正文`);
     }
     if (visibility) {
       say(`  · 所有记录写了 visibility=${n(visibility)}（${visibility === 1 ? '仅关注者' : '仅提及者'}）`);
