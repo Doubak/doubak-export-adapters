@@ -144,6 +144,8 @@ node tools/check-export.mjs ~/downloads/canonical /tmp/export-sample --sample
 - [ ] **改一条再导一次**：随便挑一条已经导进去的，去豆瓣把短评改几个字，
       重新抓一份、重新导出、再导一次。NeoDB 上那条短评**应当跟着变**。
       没变就说明 `content.updated` 那条路没生效——而它不报错，只是不生效。
+- [ ] **保留已有旧修改（`--preserve-existing`，可选）**：若账号此前已通过豆坟／其他工具导入，或在 NeoDB 端手动改过短评／置顶了标签，带 `--preserve-existing` 重新导出导入后，NeoDB 端未在豆瓣侧跨次改动的旧记录与标签置顶／可见性**应当保持原样不被覆盖**，而新增条目与豆瓣侧实际观测到的编辑照常写入。
+- [ ] **图书 ISBN 与不支持条目的长评**：`catalog.ndjson` 中带 ISBN 的图书应包含顶层 `isbn` 供 NeoDB 兜底匹配；挂在 NeoDB 不支持条目类型（如豆瓣 App）上的长评应自动转为独立 Article 保留正文，不出现在 `failed` 中。
 
 **`neodb-needs-check.csv` 和 `neodb-doulist-needs-check.csv` 不要上传。** 它跟 zip 放在同一个目录里，但它是给人看的：里面是豆瓣已经删掉、档案里连链接都没留下的条目，NeoDB 无从定位。
 
